@@ -13,10 +13,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from ainews import config as config_mod  # noqa: E402
 from ainews import feishu, llm, render, sources  # noqa: E402
 from ainews.config import Config  # noqa: E402
 from ainews.fetch import Item, clean_text, parse_date, parse_feed  # noqa: E402
 from ainews.store import normalize_url, title_key, url_key  # noqa: E402
+
+config_mod.isolate_for_tests()  # 别让本机的 .env / 环境变量影响断言
 
 UTC = dt.timezone.utc
 

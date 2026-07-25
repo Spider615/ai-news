@@ -15,9 +15,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from ainews import config as config_mod  # noqa: E402
 from ainews import feishu, llm  # noqa: E402
 from ainews.config import Config  # noqa: E402
 from ainews.fetch import build_opener, http_get  # noqa: E402
+
+config_mod.isolate_for_tests()  # 别让本机的 .env / 环境变量影响断言
 
 STATE = {"requests": [], "script": []}
 
@@ -108,6 +111,12 @@ class WireTest(unittest.TestCase):
         self.assertEqual(req["body"]["model"], "doubao-test")
         self.assertEqual(req["body"]["messages"][0]["content"], "hi")
         self.assertNotIn("response_format", req["body"])  # 默认不开 JSON mode
+        self.assertNotIn("thinking", req["body"])  # 没配就别发，别家接口不认这个字段
+
+    def test_llm_thinking_flag(self):
+        STATE["script"] = [(200, {"choices": [{"message": {"content": "ok"}}]})]
+        llm.chat(self._cfg(LLM_THINKING="disabled"), [{"role": "user", "content": "hi"}])
+        self.assertEqual(STATE["requests"][0]["body"]["thinking"], {"type": "disabled"})
 
     def test_llm_json_mode_flag(self):
         STATE["script"] = [(200, {"choices": [{"message": {"content": "{}"}}]})]

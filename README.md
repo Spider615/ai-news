@@ -23,8 +23,14 @@ Anthropic 发布 Opus 5 是昨天的主线，主打 token 成本大幅下降…�
 
 ## 快速开始
 
+> ⚠️ **别把项目放在 `~/Desktop`、`~/Documents`、`~/Downloads` 里面。**
+> 这三个目录受 macOS TCC 隐私保护，launchd 拉起来的进程读不了，定时任务会以
+> `Operation not permitted` 静默失败 —— 退出码 78/126、日志一行不写、连飞书报错
+> 通知都发不出来（Python 压根没启动）。放 `~/ai-news` 这类位置就没事。
+> 终端里手动跑不受影响，因为终端本身有授权，所以这个坑只在定时任务上暴露。
+
 ```bash
-cd ~/Desktop/product/ai-news-feishu
+cd ~/ai-news
 ./install.sh              # 安装定时任务（默认 09:30；./install.sh 8 15 就是 08:15）
 vim .env                  # 填 FEISHU_WEBHOOK 和 LLM_API_KEY
 ./run.sh --check          # 体检：配置 / 15 个新闻源 / 大模型连通性
@@ -46,11 +52,23 @@ vim .env                  # 填 FEISHU_WEBHOOK 和 LLM_API_KEY
 → API Key 管理里创建，再到「开通管理」确认模型已开通，把模型 ID 填进 `LLM_MODEL`
 （也可以填推理接入点 `ep-xxxxxxxx`）。
 
+**模型 ID 会随代次下线**，报 `InvalidEndpointOrModel.NotFound` 就是这个原因。
+当前能用哪些，拿自己的 Key 问接口最准：
+
+```bash
+curl -s https://ark.cn-beijing.volces.com/api/v3/models \
+  -H "Authorization: Bearer $LLM_API_KEY" | python3 -m json.tool | grep '"id"'
+```
+
+**豆包 seed 2.x 默认开思维链**，这个任务上会多烧一万多 token、跑满 5 分钟撞上
+`LLM_TIMEOUT` 降级成纯标题。`.env` 里 `LLM_THINKING=disabled` 关掉，20 秒出结果，
+实测摘要质量没有下降。非豆包接口留空这项，免得对方不认这个字段。
+
 接口走的是 OpenAI 兼容格式，换别家只改三行：
 
 | 厂商 | `LLM_BASE_URL` | `LLM_MODEL` 示例 |
 |---|---|---|
-| 豆包（默认） | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seed-1-6-250615` |
+| 豆包（默认） | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seed-2-1-pro-260628` |
 | DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
 | Kimi | `https://api.moonshot.cn/v1` | `kimi-k2-0905-preview` |
 | 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
@@ -73,7 +91,7 @@ vim .env                  # 填 FEISHU_WEBHOOK 和 LLM_API_KEY
 | `./run.sh --no-llm` | 跳过大模型 |
 | `./run.sh -v` | 调试日志 |
 | `python3 tests/test_ainews.py` | 逻辑自测（37 项） |
-| `python3 tests/test_wire.py` | 协议自测（12 项，起本地 mock server） |
+| `python3 tests/test_wire.py` | 协议自测（13 项，起本地 mock server） |
 
 定时任务管理：
 
@@ -151,6 +169,11 @@ cat logs/launchd.err.log
 launchctl print gui/$UID/com.ainews.daily | grep -E "state|last exit"
 ```
 
+`last exit code = 78`（或 126）**且日志一个字都没有** —— 不是代码的问题，是 launchd
+根本没能把脚本跑起来。八成是项目放在了 `~/Desktop`/`~/Documents`/`~/Downloads`
+里，见文档开头那条警告，挪出来重跑 `./install.sh` 即可。手动 `./run.sh` 能跑通、
+定时任务不行，就是这个特征。
+
 **`ModuleNotFoundError: No module named 'expat'`**
 
 Homebrew 的 Python 坏了（macOS 升级后 `pyexpat` 链接的系统 libexpat 不兼容）。
@@ -159,6 +182,10 @@ Homebrew 的 Python 坏了（macOS 升级后 `pyexpat` 链接的系统 libexpat 
 ```bash
 brew reinstall python@3.14
 ```
+
+**日报退化成了纯英文标题列表** — 大模型那一步失败了，`grep LLM logs/ainews.log` 看原因。
+两个常见的：模型 ID 已下线（`InvalidEndpointOrModel.NotFound`，去控制台换新的）；
+思维链太长超时（`read operation timed out`，设 `LLM_THINKING=disabled`）。
 
 **飞书返回 19021 sign match fail** — `.env` 里配了 `FEISHU_SECRET` 但机器人没开
 签名校验，或者反过来。两边保持一致。
@@ -184,7 +211,7 @@ ai-news-feishu/
 │   ├── render.py     飞书卡片渲染
 │   ├── feishu.py     webhook 发送 + 加签
 │   └── cli.py        命令行入口
-├── tests/            49 项自测，不联网、不需要 Key
+├── tests/            50 项自测，不联网、不需要 Key
 ├── run.sh            launchd 调用的入口（挑解释器 + 等网络）
 ├── install.sh        安装定时任务
 ├── uninstall.sh      卸载

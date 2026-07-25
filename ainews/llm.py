@@ -85,6 +85,9 @@ def chat(config, messages: list, timeout: int = None) -> str:
     }
     if config.llm_json_mode:
         payload["response_format"] = {"type": "json_object"}
+    thinking = getattr(config, "llm_thinking", "")
+    if thinking:
+        payload["thinking"] = {"type": thinking}
     headers = {
         "Content-Type": "application/json",
         "Authorization": "Bearer %s" % config.llm_api_key,

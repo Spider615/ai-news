@@ -14,6 +14,30 @@ STATE_DIR = ROOT / "state"
 LOG_DIR = ROOT / "logs"
 
 
+ENV_KEYS = (
+    "FEISHU_WEBHOOK", "FEISHU_SECRET",
+    "LLM_ENABLED", "LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL",
+    "LLM_TIMEOUT", "LLM_JSON_MODE", "LLM_TEMPERATURE", "LLM_THINKING",
+    "LOOKBACK_HOURS", "MAX_ITEMS", "MAX_CANDIDATES",
+    "FETCH_TIMEOUT", "FETCH_WORKERS", "DISABLE_SOURCES", "EXTRA_FEEDS",
+    "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY",
+    "TIMEZONE", "CARD_TITLE", "CARD_COLOR",
+    "NOTIFY_WHEN_EMPTY", "NOTIFY_ON_ERROR", "DEDUPE_DAYS",
+)
+
+
+def isolate_for_tests():
+    """让 Config 只认测试里显式传的 overrides。
+
+    自测断言的是「没配就不该出现在请求里」这类默认行为，本机的 .env 和导出的
+    环境变量会把它们顶掉，跑出来的结果就跟机器有关了。测试文件 import 完调一下。
+    """
+    global ENV_FILE
+    ENV_FILE = ROOT / ".env.does-not-exist"
+    for key in ENV_KEYS:
+        os.environ.pop(key, None)
+
+
 def _load_env_file(path: Path) -> dict:
     """极简 .env 解析器，避免引入 python-dotenv。"""
     data = {}
@@ -77,6 +101,9 @@ class Config:
         self.llm_timeout = get_int("LLM_TIMEOUT", 180)
         self.llm_json_mode = get_bool("LLM_JSON_MODE", False)
         self.llm_temperature = float(get("LLM_TEMPERATURE", "0.3") or 0.3)
+        # 豆包 seed 2.x 默认开思维链，这个任务上会烧掉一万多 token、跑五分钟，
+        # 填 disabled 关掉。留空则完全不发这个字段，免得别家接口不认。
+        self.llm_thinking = get("LLM_THINKING").strip().lower()
 
         # ---- 抓取 ----
         self.lookback_hours = get_int("LOOKBACK_HOURS", 26)
