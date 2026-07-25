@@ -1,0 +1,195 @@
+# 全球 AI 日报 · 飞书推送
+
+每天早上 9:30 往飞书群里推一条卡片消息，内容是前一天全球 AI 圈的重要新闻：
+15 个源抓取 → 时间窗筛选 → 去重 → 大模型挑选排序 → 翻译成中文并加一句点评。
+
+```
+🌍 全球 AI 日报 · 07-24 周五
+─────────────────────────────
+📌 今日速览
+Anthropic 发布 Opus 5 是昨天的主线，主打 token 成本大幅下降……
+
+1️⃣ 🔥 Anthropic 发布 Opus 5，价格砍半
+   性能接近 Fable 5 但 token 单价只有一半，主打推理成本而非能力跃迁。
+   `🚀 模型发布` · The Decoder · 07-24 21:15 · 阅读原文
+─────────────────────────────
+扫描 2206 条 · 候选 31 条 · 生成于 09:30
+```
+
+**零第三方依赖**，只用 Python 标准库，不需要 venv、不需要 pip，装完不会因为
+依赖升级而失效。支持 Python 3.9+（macOS 自带的 `/usr/bin/python3` 就能跑）。
+
+---
+
+## 快速开始
+
+```bash
+cd ~/Desktop/product/ai-news-feishu
+./install.sh              # 安装定时任务（默认 09:30；./install.sh 8 15 就是 08:15）
+vim .env                  # 填 FEISHU_WEBHOOK 和 LLM_API_KEY
+./run.sh --check          # 体检：配置 / 15 个新闻源 / 大模型连通性
+./run.sh --test           # 往飞书发一条测试消息
+./run.sh --dry-run        # 完整跑一遍（含大模型总结），但不发送
+```
+
+### 1. 拿飞书 webhook
+
+飞书群 → 右上角 **设置** → **群机器人** → **添加机器人** → **自定义机器人** →
+复制 webhook 地址填到 `.env` 的 `FEISHU_WEBHOOK`。
+
+安全设置建议选「自定义关键词」填 `AI`，省事；如果选了「签名校验」，把密钥填
+`FEISHU_SECRET`。
+
+### 2. 拿大模型 API Key
+
+默认用豆包（火山方舟）：[console.volcengine.com/ark](https://console.volcengine.com/ark)
+→ API Key 管理里创建，再到「开通管理」确认模型已开通，把模型 ID 填进 `LLM_MODEL`
+（也可以填推理接入点 `ep-xxxxxxxx`）。
+
+接口走的是 OpenAI 兼容格式，换别家只改三行：
+
+| 厂商 | `LLM_BASE_URL` | `LLM_MODEL` 示例 |
+|---|---|---|
+| 豆包（默认） | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seed-1-6-250615` |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| Kimi | `https://api.moonshot.cn/v1` | `kimi-k2-0905-preview` |
+| 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+
+每天一次调用，输入约 1.5 万 token、输出约 1500 token，豆包大概**几分钱**。
+
+不想用大模型也行：`LLM_ENABLED=false`，会退化成按来源分组的英文标题列表。
+
+---
+
+## 命令
+
+| 命令 | 作用 |
+|---|---|
+| `./run.sh` | 正常跑一次并推送（launchd 每天调的就是这个） |
+| `./run.sh --dry-run` | 抓取 + 总结，打印结果但不发送 |
+| `./run.sh --check` | 体检：配置、逐个源的连通性和最新时间、大模型连通性 |
+| `./run.sh --test` | 发一条飞书测试消息 |
+| `./run.sh --hours 48` | 临时改回溯窗口（补昨天漏掉的） |
+| `./run.sh --no-llm` | 跳过大模型 |
+| `./run.sh -v` | 调试日志 |
+| `python3 tests/test_ainews.py` | 逻辑自测（37 项） |
+| `python3 tests/test_wire.py` | 协议自测（12 项，起本地 mock server） |
+
+定时任务管理：
+
+```bash
+launchctl kickstart -p gui/$UID/com.ainews.daily   # 立刻触发一次真实推送
+launchctl print gui/$UID/com.ainews.daily | head   # 看状态和上次退出码
+tail -f logs/ainews.log                            # 看日志
+./uninstall.sh                                     # 卸载定时任务
+```
+
+---
+
+## 工作原理
+
+```
+15 个 RSS 源  ──并发抓取──▶  时间窗（默认过去 26h）
+                                   │
+                          关键词粗筛（只对社区源）
+                                   │
+                    去重：URL 归一化 + 标题归一化 + 历史推送记录
+                                   │
+                          按 tier 取权威源，最多 90 条候选
+                                   │
+                     大模型：去重 / 排序 / 挑 10 条 / 中文摘要
+                                   │
+                              飞书卡片
+```
+
+几个刻意的设计：
+
+- **大模型只返回编号，不返回链接。** 标题、URL、来源、时间一律用本地抓到的原始
+  数据渲染，模型编不出假链接。
+- **回溯 26 小时而不是 24。** 给「昨天没跑成功」留 2 小时缓冲；重复的部分由
+  `state/seen.json`（保留 7 天）挡掉，不会推第二次。
+- **大模型挂了会降级**，推纯标题列表而不是整天不推。抓取失败的源会显示在卡片
+  底部，不影响其它源。
+- **运行报错会往飞书发一条报错消息**，不会静默失败。
+- **自动挑 Python 解释器。** 逐个候选试，验证 `pyexpat` 能用才采用 —— Homebrew 的
+  Python 在 macOS 大版本升级后经常出现 XML 模块链接失效。
+
+### 新闻源
+
+一手：OpenAI、Google DeepMind、Google AI、Hugging Face、NVIDIA、MIT News
+主流媒体：TechCrunch、The Verge、VentureBeat、MIT Tech Review、WIRED、Ars Technica、The Decoder
+社区：Hacker News（150+ 分且命中 AI 关键词）、Simon Willison
+
+增删改都在 `ainews/sources.py`；也可以不改代码，用 `.env` 里的
+`DISABLE_SOURCES` / `EXTRA_FEEDS`。
+
+---
+
+## Mac mini 上的注意事项
+
+**9:30 必须是醒着的。** launchd 的 `StartCalendarInterval` 在睡眠时不会触发，
+要等唤醒后才补跑。让 Mac mini 每天定时醒来：
+
+```bash
+sudo pmset repeat wakeorpoweron MTWRFSU 09:25:00
+pmset -g sched                                    # 确认
+```
+
+顺便建议关掉自动睡眠：`sudo pmset -a sleep 0`（Mac mini 常插电，无所谓）。
+
+**唤醒后网络可能没就绪**，`run.sh` 会先等飞书域名连通（最多 5 分钟）再开跑。
+
+---
+
+## 排错
+
+**推送没来**
+
+```bash
+tail -50 logs/ainews.log
+cat logs/launchd.err.log
+launchctl print gui/$UID/com.ainews.daily | grep -E "state|last exit"
+```
+
+**`ModuleNotFoundError: No module named 'expat'`**
+
+Homebrew 的 Python 坏了（macOS 升级后 `pyexpat` 链接的系统 libexpat 不兼容）。
+`run.sh` 会自动跳过它换用系统 Python，所以不影响运行。想修好的话：
+
+```bash
+brew reinstall python@3.14
+```
+
+**飞书返回 19021 sign match fail** — `.env` 里配了 `FEISHU_SECRET` 但机器人没开
+签名校验，或者反过来。两边保持一致。
+
+**某个源一直失败** — `./run.sh --check` 看是哪个，长期挂掉就从
+`ainews/sources.py` 删掉，或 `.env` 里 `DISABLE_SOURCES=源名`。
+
+**新闻条数太少** — 加大 `LOOKBACK_HOURS`，或检查 `--check` 里失败的源。
+
+---
+
+## 目录结构
+
+```
+ai-news-feishu/
+├── ainews/
+│   ├── config.py     配置加载（.env + 环境变量）
+│   ├── sources.py    新闻源清单 + AI 关键词过滤
+│   ├── fetch.py      HTTP + RSS/Atom 解析（标准库实现）
+│   ├── collect.py    并发抓取、时间窗、去重
+│   ├── store.py      已推送记录，防重复
+│   ├── llm.py        OpenAI 兼容接口调用
+│   ├── render.py     飞书卡片渲染
+│   ├── feishu.py     webhook 发送 + 加签
+│   └── cli.py        命令行入口
+├── tests/            49 项自测，不联网、不需要 Key
+├── run.sh            launchd 调用的入口（挑解释器 + 等网络）
+├── install.sh        安装定时任务
+├── uninstall.sh      卸载
+├── config.example.env
+├── .env              你的配置（不要提交到 git）
+├── state/seen.json   已推送记录
+└── logs/             运行日志
+```
