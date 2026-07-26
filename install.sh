@@ -17,7 +17,7 @@ chmod +x run.sh uninstall.sh 2>/dev/null || true
 # ---- .env ----
 if [ ! -f .env ]; then
   cp config.example.env .env
-  echo "✅ 已生成 .env（还需要填 FEISHU_WEBHOOK 和 LLM_API_KEY）"
+  echo "✅ 已生成 .env（飞书群走 ./run.sh --serve 配，这里只需要填 LLM_API_KEY）"
 fi
 
 # ---- python 自检 ----
@@ -91,10 +91,11 @@ echo "✅ 定时任务已安装：每天 $(printf '%02d:%02d' "$HOUR" "$MINUTE")
 echo "   plist: $PLIST"
 echo
 echo "接下来："
-echo "   1. 编辑 .env，填 FEISHU_WEBHOOK 和 LLM_API_KEY"
-echo "   2. ./run.sh --check      # 体检"
-echo "   3. ./run.sh --test       # 发条测试消息"
-echo "   4. ./run.sh --dry-run    # 完整跑一遍但不发送"
+echo "   1. ./run.sh --serve      # 打开配置页面，把飞书群加进去（可以加多个）"
+echo "   2. 编辑 .env，填 LLM_API_KEY"
+echo "   3. ./run.sh --check      # 体检"
+echo "   4. ./run.sh --test       # 给每个群发条测试消息"
+echo "   5. ./run.sh --dry-run    # 完整跑一遍但不发送"
 echo
 echo "想立刻触发一次真实推送： launchctl kickstart -p gui/$UID/$LABEL"
 echo "查看任务状态：           launchctl print gui/$UID/$LABEL | head -20"

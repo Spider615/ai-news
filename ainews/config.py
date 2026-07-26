@@ -8,10 +8,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from . import targets as targets_mod
+
 ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = ROOT / ".env"
 STATE_DIR = ROOT / "state"
 LOG_DIR = ROOT / "logs"
+# 多个飞书 webhook 存这里，由配置页面（ainews/webui.py）维护
+WEBHOOKS_FILE = STATE_DIR / "webhooks.json"
 
 
 ENV_KEYS = (
@@ -32,8 +36,9 @@ def isolate_for_tests():
     自测断言的是「没配就不该出现在请求里」这类默认行为，本机的 .env 和导出的
     环境变量会把它们顶掉，跑出来的结果就跟机器有关了。测试文件 import 完调一下。
     """
-    global ENV_FILE
+    global ENV_FILE, WEBHOOKS_FILE
     ENV_FILE = ROOT / ".env.does-not-exist"
+    WEBHOOKS_FILE = STATE_DIR / "webhooks.does-not-exist.json"
     for key in ENV_KEYS:
         os.environ.pop(key, None)
 
@@ -91,6 +96,14 @@ class Config:
         self.webhook = get("FEISHU_WEBHOOK").strip()
         self.secret = get("FEISHU_SECRET").strip()
 
+        # 推送目标：state/webhooks.json（配置页面维护）优先，没有才回落到 .env。
+        # 测试里显式传了 FEISHU_WEBHOOK 就只认这一条，免得本机的文件干扰断言。
+        if overrides and overrides.get("FEISHU_WEBHOOK") is not None:
+            self.targets = targets_mod.env_target(self.webhook, self.secret)
+        else:
+            self.targets = targets_mod.resolve(
+                WEBHOOKS_FILE, self.webhook, self.secret)
+
         # ---- 大模型（OpenAI 兼容接口，默认豆包/火山方舟）----
         self.llm_enabled = get_bool("LLM_ENABLED", True)
         self.llm_base_url = get(
@@ -128,16 +141,36 @@ class Config:
         self.dedupe_days = get_int("DEDUPE_DAYS", 7)
 
     # ------------------------------------------------------------------
+    def enabled_targets(self) -> list:
+        return [t for t in self.targets if t.get("enabled", True)]
+
+    def target_warnings(self) -> list:
+        """地址有问题的启用目标。只是警告，不阻断整次推送。"""
+        out = []
+        for t in self.enabled_targets():
+            bad = targets_mod.check_url(t["url"])
+            if bad:
+                out.append("「%s」%s" % (t["name"], bad))
+        return out
+
     def validate(self, need_llm: bool = True) -> list:
-        """返回问题列表，空列表表示配置可用。"""
+        """返回问题列表，空列表表示配置可用。
+
+        单个目标地址写错了不算致命：那一个发不出去就算了，不能因此让其它群
+        整天收不到日报 —— 这跟 feishu.send 里「全挂了才算失败」是同一条原则。
+        """
         problems = []
-        if not self.webhook:
+        enabled = self.enabled_targets()
+        bad = self.target_warnings()
+        if not self.targets:
             problems.append(
-                "FEISHU_WEBHOOK 未配置（飞书群 → 设置 → 群机器人 → 添加自定义机器人）"
+                "FEISHU_WEBHOOK 未配置（跑 ./run.sh --serve 打开配置页面添加，"
+                "或直接填 .env；地址在飞书群 → 设置 → 群机器人 → 添加自定义机器人）"
             )
-        elif not self.webhook.startswith("https://open.feishu.cn/open-apis/bot/") and \
-                not self.webhook.startswith("https://open.larksuite.com/open-apis/bot/"):
-            problems.append("FEISHU_WEBHOOK 看起来不像飞书机器人地址：%s" % self.webhook[:60])
+        elif not enabled:
+            problems.append("配置了 %d 个 webhook，但全都被停用了" % len(self.targets))
+        elif len(bad) == len(enabled):
+            problems.extend(bad)
 
         if need_llm and self.llm_enabled:
             if not self.llm_api_key:

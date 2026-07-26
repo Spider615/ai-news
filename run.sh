@@ -39,7 +39,12 @@ fi
 # ---------------------------------------------------------------------------
 # 2. 等网络就绪
 #    Mac mini 从睡眠中被唤醒时，launchd 可能比 Wi-Fi/网线更早起来
+#    （--serve 只是开本地配置页面，不联网也该能开，跳过这一步）
 # ---------------------------------------------------------------------------
+case " $* " in
+  *" --serve "*) AINEWS_SKIP_NETWAIT=1 ;;
+esac
+
 if [ "${AINEWS_SKIP_NETWAIT:-0}" != "1" ]; then
   for _ in $(seq 1 30); do
     if /usr/bin/curl -sS --max-time 5 -o /dev/null "https://open.feishu.cn/" 2>/dev/null; then

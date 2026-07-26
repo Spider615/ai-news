@@ -136,6 +136,21 @@ def build_empty_card(config, collection, now_local: dt.datetime) -> dict:
     }
 
 
+def build_test_card(config, now_local: dt.datetime, target_name: str = "") -> dict:
+    """`--test` 和配置页面上的「测试」按钮都用这张卡片。"""
+    who = "（目标：%s）" % target_name if target_name else ""
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {"template": "green",
+                   "title": {"tag": "plain_text", "content": "✅ AI 日报 · 连通性测试"}},
+        "elements": [
+            _md("如果你看到这条消息，说明 webhook 配置正确。%s\n"
+                "正式日报会在每天 **09:30** 推送。" % who),
+            _note("测试时间 %s" % now_local.strftime("%Y-%m-%d %H:%M:%S")),
+        ],
+    }
+
+
 def _footer(collection, now_local: dt.datetime) -> str:
     parts = ["扫描 %d 条 · 候选 %d 条" % (collection.total_seen, len(collection.items))]
     if collection.errors:

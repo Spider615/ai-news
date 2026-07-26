@@ -5,6 +5,7 @@
   python3 -m ainews --dry-run   # 只抓取和总结，不发飞书
   python3 -m ainews --check     # 体检：配置、每个新闻源、大模型连通性
   python3 -m ainews --test      # 往飞书发一条测试消息
+  python3 -m ainews --serve     # 打开配置页面，增删改 webhook
 """
 from __future__ import annotations
 
@@ -49,14 +50,27 @@ def setup_logging(verbose: bool = False):
 def cmd_check(config) -> int:
     print("== 配置 ==")
     problems = config.validate()
-    print("  webhook   : %s" % (config.webhook[:52] + "…" if config.webhook else "（未配置）"))
-    print("  加签      : %s" % ("已启用" if config.secret else "未启用"))
+    if not config.targets:
+        print("  推送目标  : （未配置，跑 ./run.sh --serve 加一个）")
+    else:
+        print("  推送目标  : %d 个，启用 %d 个" % (
+            len(config.targets), len(config.enabled_targets())))
+        for t in config.targets:
+            # 中文名字宽度对不齐，就不硬凑列了
+            print("    %s %s%s — %s" % (
+                "·" if t.get("enabled", True) else "×",
+                t["name"],
+                "（加签）" if t.get("secret") else "",
+                t["url"][:52] + ("…" if len(t["url"]) > 52 else "")))
     print("  大模型    : %s" % ("关闭（纯标题模式）" if not config.llm_enabled else
                                 "%s @ %s" % (config.llm_model, config.llm_base_url)))
     print("  API Key   : %s" % ("已配置" if config.llm_api_key else "（未配置）"))
     print("  时间窗    : 过去 %d 小时 · 最多推 %d 条" % (config.lookback_hours, config.max_items))
     print("  时区      : %s（当前 %s）" % (
         config.timezone, dt.datetime.now(config.tz()).strftime("%Y-%m-%d %H:%M")))
+    for w in config.target_warnings():
+        if w not in problems:  # 还有别的群能用，这条只是警告
+            print("  ⚠️  %s（这个群会发失败，其它群不受影响）" % w)
     if problems:
         for p in problems:
             print("  ⚠️  %s" % p)
@@ -91,21 +105,21 @@ def cmd_check(config) -> int:
 
 
 def cmd_test(config) -> int:
+    """逐个目标发，一个失败不影响别的，最后汇总。"""
     now = dt.datetime.now(config.tz())
-    feishu.send_card(config, {
-        "config": {"wide_screen_mode": True},
-        "header": {"template": "green",
-                   "title": {"tag": "plain_text", "content": "✅ AI 日报 · 连通性测试"}},
-        "elements": [
-            {"tag": "div", "text": {"tag": "lark_md",
-                                    "content": "如果你看到这条消息，说明 webhook 配置正确。\n"
-                                               "正式日报会在每天 **09:30** 推送。"}},
-            {"tag": "note", "elements": [{"tag": "plain_text",
-                                          "content": "测试时间 %s" % now.strftime("%Y-%m-%d %H:%M:%S")}]},
-        ],
-    })
-    print("✅ 测试消息已发送，去飞书群里看看")
-    return 0
+    targets = config.enabled_targets()
+    failed = 0
+    for t in targets:
+        card = render.build_test_card(config, now, t["name"])
+        try:
+            feishu.send_one(t["url"], t.get("secret", ""),
+                            {"msg_type": "interactive", "card": card}, retries=0)
+            print("  ✅ %s" % t["name"])
+        except Exception as exc:  # noqa: BLE001
+            print("  ❌ %s → %s" % (t["name"], exc))
+            failed += 1
+    print("%d/%d 个群收到了测试消息" % (len(targets) - failed, len(targets)))
+    return 1 if failed else 0
 
 
 def preview(summary, collection, config):
@@ -167,11 +181,24 @@ def cmd_run(config, args) -> int:
         print("\n（--dry-run，未发送）")
         return 0
 
-    feishu.send_card(config, card)
+    results = feishu.send_card(config, card)
+
+    # 已推送记录是全局的、不分目标，所以这里照记不误：不记的话时间窗重叠的那 2
+    # 小时会在所有群里重复推一遍，为了照顾一个失败的群去骚扰其它群不划算。
+    # 代价是失败的那个群这天补不回来，所以下面把它喊出来，退出码也给非零。
     for it in pushed:
         store.add(url_key(it.url))
     store.save()
-    log.info("完成：推送 %d 条", len(pushed))
+
+    failed = [(t, e) for t, e in results if e is not None]
+    if failed:
+        for t, exc in failed:
+            print("⚠️  「%s」没收到：%s" % (t["name"], exc))
+        log.error("推送 %d 条，%d 个群没收到：%s", len(pushed), len(failed),
+                  "、".join(t["name"] for t, _ in failed))
+        return 1
+
+    log.info("完成：推送 %d 条到 %d 个群", len(pushed), len(results))
     return 0
 
 
@@ -182,6 +209,11 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="只抓取和总结，不发飞书")
     parser.add_argument("--check", action="store_true", help="体检：配置 / 新闻源 / 大模型")
     parser.add_argument("--test", action="store_true", help="发一条飞书测试消息")
+    parser.add_argument("--serve", action="store_true", help="打开配置页面，增删改 webhook")
+    parser.add_argument("--port", type=int, default=8765, help="配置页面端口（默认 8765）")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="配置页面监听地址（默认只监听本机；填 0.0.0.0 可从别的机器访问）")
+    parser.add_argument("--no-open", action="store_true", help="启动配置页面时不自动开浏览器")
     parser.add_argument("--hours", type=int, default=None, help="回溯小时数（默认读配置）")
     parser.add_argument("--no-llm", action="store_true", help="跳过大模型，直接推标题")
     parser.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
@@ -191,6 +223,12 @@ def main(argv=None) -> int:
     config = Config()
 
     try:
+        if args.serve:
+            from .webui import serve
+
+            return serve(host=args.host, port=args.port,
+                         open_browser=not args.no_open, config=config)
+
         if args.check:
             return cmd_check(config)
 
@@ -208,7 +246,7 @@ def main(argv=None) -> int:
 
     except Exception as exc:  # noqa: BLE001
         log.error("运行失败：%s\n%s", exc, traceback.format_exc())
-        if config.notify_on_error and config.webhook and not args.dry_run:
+        if config.notify_on_error and config.enabled_targets() and not args.dry_run:
             try:
                 feishu.send_text(
                     config,
